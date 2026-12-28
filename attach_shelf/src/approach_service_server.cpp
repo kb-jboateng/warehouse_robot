@@ -1,50 +1,29 @@
-#include "geometry_msgs/msg/detail/point__struct.hpp"
+#include "attach_shelf/cart_detector.hpp"
+#include "attach_shelf/constants.hpp"
+#include "attach_shelf/robot_driver.hpp"
+#include "attach_shelf/srv/go_to_loading.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/laser_scan.hpp"
+#include "std_msgs/msg/string.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include <cmath>
 #include <tf2/LinearMath/Quaternion.h>
-#include <tf2/LinearMath/Matrix3x3.h>
-#include "geometry_msgs/msg/twist.hpp"
-#include "rclcpp/utilities.hpp"
-#include "sensor_msgs/msg/laser_scan.hpp"
-#include <tf2_ros/buffer.h>
 #include <tf2/utils.h>
-#include <tf2_ros/transform_listener.h>
-#include "geometry_msgs/msg/pose_stamped.hpp"
-#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
-#include "std_msgs/msg/string.hpp"
+#include <tf2_ros/buffer.h>
 #include <tf2_ros/static_transform_broadcaster.h>
-#include "attach_shelf/srv/go_to_loading.hpp"
+#include <tf2_ros/transform_listener.h>
 
-using Point = geometry_msgs::msg::Point;
+using attach_shelf::CartDetection;
+using attach_shelf::RobotDirection;
+namespace constants = attach_shelf::constants;
 
-namespace constants {
-    const std::string odom = "odom";
-    const std::string scan = "/scan";
-    const std::string cmd_level = "/cmd_vel";
-    const std::string cart_frame = "cart_frame";
-    const std::string elevator_up = "/elevator_up";
-    const std::string base_link = "robot_base_link";
-    const std::string service_name = "/approach_shelf";
-    const std::string elevator_down = "/elevator_down";
-};
-
-struct CartDetection
-{
-    bool detected = false;
-    Point center;
-    Point left_leg;
-    Point right_leg;
-};
-
-enum ServiceState { Success, Failure };
-enum class RobotDirection { Forward, Left, Right, Stop };
-enum class MoveState { Approaching, MovingForward, Done }; 
+enum class MoveState { Approaching, MovingForward, Done };
 
 class ApproachService : public rclcpp::Node
 {
     using Buffer = tf2_ros::Buffer;
     using String = std_msgs::msg::String;
-    using Twist = geometry_msgs::msg::Twist;
     using LaserScan = sensor_msgs::msg::LaserScan;
     using GoToLoading = attach_shelf::srv::GoToLoading;
     using TransformListener = tf2_ros::TransformListener;
@@ -59,26 +38,21 @@ class ApproachService : public rclcpp::Node
 
             RCLCPP_INFO(this->get_logger(), "Service Server Ready");
 
-            auto qos = rclcpp::QoS(10).reliability(rclcpp::ReliabilityPolicy::Reliable);
-
-            // tf setup
             tf_buffer_ = std::make_shared<Buffer>(this->get_clock());
             tf_listener_ = std::make_shared<TransformListener>(*tf_buffer_);
             static_broadcaster_ = std::make_shared<StaticTransformBroadcaster>(this);
 
-            // scan subscriber
             laser_subscriber_ = this->create_subscription<LaserScan>(
                 constants::scan,
-                qos,
+                attach_shelf::scan_qos(),
                 std::bind(&ApproachService::laserscan_callback, this, std::placeholders::_1)
             );
 
-            //publisher
-            cmd_publisher_ = this->create_publisher<Twist>(constants::cmd_level, 10);
             elevator_publisher_ = this->create_publisher<String>(constants::elevator_up, 10);
         }
     
     private:
+        attach_shelf::RobotDriver driver_{*this};
         MoveState move_state_;
         LaserScan latest_scan_;
         CartDetection cart_detection_;
@@ -86,7 +60,6 @@ class ApproachService : public rclcpp::Node
         rclcpp::TimerBase::SharedPtr timer_;
         std::shared_ptr<TransformListener> tf_listener_;
         rclcpp::Service<GoToLoading>::SharedPtr service_;
-        rclcpp::Publisher<Twist>::SharedPtr cmd_publisher_;
         rclcpp::Publisher<String>::SharedPtr elevator_publisher_;
         rclcpp::Subscription<LaserScan>::SharedPtr laser_subscriber_;
         std::shared_ptr<StaticTransformBroadcaster> static_broadcaster_;
@@ -97,10 +70,8 @@ class ApproachService : public rclcpp::Node
             RCLCPP_INFO(this->get_logger(), "Request Received");
             if (!request->attach_to_shelf) return;
 
-            // check the scan if we can detect the more than 1 leg
-            // if not return false;
             response->complete = false;
-            auto cart_detection = detect_cart(latest_scan_);
+            auto cart_detection = attach_shelf::detect_cart(latest_scan_);
             if (!cart_detection.detected) return;
 
             bool is_published = publish_cart_frame(cart_detection);
@@ -126,7 +97,7 @@ class ApproachService : public rclcpp::Node
         void move_to_cart()
         {
             if (move_state_ == MoveState::Done) {
-                direct_robot(RobotDirection::Stop);
+                driver_.drive(RobotDirection::Stop);
                 timer_->cancel();
                 return;
             }
@@ -137,7 +108,7 @@ class ApproachService : public rclcpp::Node
                         .transform.translation.x;
             } catch (const tf2::TransformException & e) {
                 RCLCPP_WARN(get_logger(), "%s", e.what());
-                direct_robot(RobotDirection::Stop);
+                driver_.drive(RobotDirection::Stop);
                 return;
             }
 
@@ -146,12 +117,12 @@ class ApproachService : public rclcpp::Node
             }
             if (move_state_ == MoveState::MovingForward && x >= 0.30) {
                 move_state_ = MoveState::Done;
-                direct_robot(RobotDirection::Stop);
+                driver_.drive(RobotDirection::Stop);
                 elevator_publisher_->publish(String());
                 return;
             }
 
-            direct_robot(RobotDirection::Forward);
+            driver_.drive(RobotDirection::Forward);
         }
 
         bool publish_cart_frame(const CartDetection &detection)
@@ -184,75 +155,6 @@ class ApproachService : public rclcpp::Node
             t.transform.rotation = tf2::toMsg(level);
             static_broadcaster_->sendTransform(t);
             return true;
-        }
-
-        CartDetection detect_cart(const LaserScan &scan)
-        {
-            CartDetection cart;
-            constexpr float kIntensityThreshold = 7000.0f;
-
-            if (scan.intensities.empty()) return cart;
-
-            std::vector<geometry_msgs::msg::Point> legs;
-            bool on_leg = false;
-            size_t start = 0;
-            const size_t size = scan.intensities.size();
-
-            for (size_t i = 0; i <= size; ++i) {
-                const bool reflective = i < size &&
-                    scan.intensities[i] >= kIntensityThreshold &&
-                    std::isfinite(scan.ranges[i]);
-
-                if (reflective && !on_leg) {
-                    start = i;
-                } else if (!reflective && on_leg) {
-                    legs.push_back(to_point(scan, (start + i - 1) / 2));
-                }
-                on_leg = reflective;
-            }
-
-            if (legs.size() < 2) {
-                return cart;
-            }
-
-            cart.detected = true;
-            cart.right_leg = legs[0];
-            cart.left_leg = legs[1];
-            cart.center.x = (cart.right_leg.x + cart.left_leg.x) / 2.0;
-            cart.center.y = (cart.right_leg.y + cart.left_leg.y) / 2.0;
-            return cart;
-        }
-
-        Point to_point(const LaserScan &scan, size_t index)
-        {
-            const float range = scan.ranges[index];
-            const float angle = scan.angle_min + index * scan.angle_increment;
-
-            Point point;
-            point.x = range * std::cos(angle);
-            point.y = range * std::sin(angle);
-            return point;
-        }
-
-        void direct_robot(RobotDirection direction) {
-            auto action = Twist();
-            const double turn_vel = 0.2;
-
-            if (direction == RobotDirection::Forward) {
-                action.linear.x = 0.4;
-                action.angular.z = 0.0;
-            } else if (direction == RobotDirection::Right ||
-                    direction == RobotDirection::Left) {
-                action.linear.x = 0.0;
-                action.angular.z = direction == RobotDirection::Right ? -turn_vel : turn_vel;
-            } else if (direction == RobotDirection::Stop) {
-                action.linear.x = 0.0;
-                action.angular.z = 0.0;
-            } else {
-                RCLCPP_ERROR(this->get_logger(), "Robot direction action not supported");
-            }
-
-            cmd_publisher_->publish(action);
         }
 };
 

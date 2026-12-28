@@ -17,14 +17,23 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 
+add_library(attach_shelf_common STATIC
+  src/robot_driver.cpp
+  src/pre_approach_base.cpp
+  src/cart_detector.cpp
+)
+target_include_directories(attach_shelf_common PUBLIC include)
+ament_target_dependencies(attach_shelf_common rclcpp geometry_msgs sensor_msgs nav_msgs tf2)
+
 add_executable(pre_approach_exe src/pre_approach.cpp)
-ament_target_dependencies(pre_approach_exe rclcpp geometry_msgs sensor_msgs nav_msgs tf2)
+target_link_libraries(pre_approach_exe attach_shelf_common)
 
 add_executable(pre_approach_v2_exe src/pre_approach_v2.cpp)
-ament_target_dependencies(pre_approach_v2_exe rclcpp geometry_msgs sensor_msgs nav_msgs tf2)
+target_link_libraries(pre_approach_v2_exe attach_shelf_common)
 
 add_executable(approach_s_server_exe src/approach_service_server.cpp)
-ament_target_dependencies(approach_s_server_exe rclcpp geometry_msgs sensor_msgs nav_msgs std_msgs tf2 tf2_ros tf2_geometry_msgs)
+target_link_libraries(approach_s_server_exe attach_shelf_common)
+ament_target_dependencies(approach_s_server_exe std_msgs tf2_ros tf2_geometry_msgs)
 
 install(TARGETS
    pre_approach_exe
