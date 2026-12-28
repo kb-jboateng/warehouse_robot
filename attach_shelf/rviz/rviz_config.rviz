@@ -182,36 +182,36 @@ Visualization Manager:
         odom:
           Value: true
         robot_base_docking_contact_link:
-          Value: true
+          Value: false
         robot_base_footprint:
-          Value: true
+          Value: false
         robot_base_link:
           Value: true
         robot_evelator_base_link:
-          Value: true
+          Value: false
         robot_evelator_platform_link:
-          Value: true
+          Value: false
         robot_front_cover_link:
-          Value: true
+          Value: false
         robot_front_laser_base_link:
           Value: true
         robot_left_wheel_link:
-          Value: true
+          Value: false
         robot_omni_backwheel_link:
-          Value: true
+          Value: false
         robot_omni_front_leftwheel_link:
-          Value: true
+          Value: false
         robot_omni_front_rightwheel_link:
-          Value: true
+          Value: false
         robot_right_wheel_link:
-          Value: true
+          Value: false
         robot_top_cover_link:
-          Value: true
+          Value: false
       Marker Scale: 1
       Name: TF
       Show Arrows: false
-      Show Axes: false
-      Show Names: false
+      Show Axes: true
+      Show Names: true
       Tree:
         odom:
           robot_base_footprint:

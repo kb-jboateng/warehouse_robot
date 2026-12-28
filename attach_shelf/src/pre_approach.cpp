@@ -131,7 +131,7 @@ class PreApproach : public rclcpp::Node {
 
         void direct_robot(RobotDirection direction) {
             auto action = Twist();
-            const double turn_vel = 0.4;
+            const double turn_vel = 0.2;
 
             if (direction == RobotDirection::Forward) {
                 action.linear.x = 0.4;

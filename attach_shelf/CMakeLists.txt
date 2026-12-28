@@ -10,14 +10,26 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
 
 add_executable(pre_approach_exe src/pre_approach.cpp)
 ament_target_dependencies(pre_approach_exe rclcpp geometry_msgs sensor_msgs nav_msgs tf2)
 
+add_executable(pre_approach_v2_exe src/pre_approach_v2.cpp)
+ament_target_dependencies(pre_approach_v2_exe rclcpp geometry_msgs sensor_msgs nav_msgs tf2)
+
+add_executable(approach_s_server_exe src/approach_service_server.cpp)
+ament_target_dependencies(approach_s_server_exe rclcpp geometry_msgs sensor_msgs nav_msgs std_msgs tf2 tf2_ros tf2_geometry_msgs)
+
 install(TARGETS
    pre_approach_exe
+   pre_approach_v2_exe
+   approach_s_server_exe
    DESTINATION lib/${PROJECT_NAME}
  )
 
@@ -28,6 +40,15 @@ install(DIRECTORY
   rviz
   DESTINATION share/${PROJECT_NAME}/
 )
+
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "srv/GoToLoading.srv"
+)
+
+rosidl_get_typesupport_target(cpp_typesupport_target
+  ${PROJECT_NAME} rosidl_typesupport_cpp)
+target_link_libraries(pre_approach_v2_exe "${cpp_typesupport_target}")
+target_link_libraries(approach_s_server_exe "${cpp_typesupport_target}")
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
