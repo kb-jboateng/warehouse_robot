@@ -38,7 +38,7 @@ struct CartDetection
 
 enum ServiceState { Success, Failure };
 enum class RobotDirection { Forward, Left, Right, Stop };
-enum class MoveState { Approaching, MovingForward, Done }; 
+enum class MoveState { Approaching, MovingForward };
 
 class ApproachService : public rclcpp::Node
 {
@@ -86,28 +86,45 @@ class ApproachService : public rclcpp::Node
         rclcpp::TimerBase::SharedPtr timer_;
         std::shared_ptr<TransformListener> tf_listener_;
         rclcpp::Service<GoToLoading>::SharedPtr service_;
+        std::shared_ptr<rmw_request_id_t> pending_request_;
+        std::chrono::steady_clock::time_point deadline_;
         rclcpp::Publisher<Twist>::SharedPtr cmd_publisher_;
         rclcpp::Publisher<String>::SharedPtr elevator_publisher_;
         rclcpp::Subscription<LaserScan>::SharedPtr laser_subscriber_;
         std::shared_ptr<StaticTransformBroadcaster> static_broadcaster_;
 
-        void approach_callback(const std::shared_ptr<GoToLoading::Request> request,
-                                std::shared_ptr<GoToLoading::Response> response) 
+        void approach_callback(const std::shared_ptr<rmw_request_id_t> header,
+                                const std::shared_ptr<GoToLoading::Request> request)
         {
             RCLCPP_INFO(this->get_logger(), "Request Received");
-            if (!request->attach_to_shelf) return;
+            if (!request->attach_to_shelf) {
+                respond(*header, false);
+                return;
+            }
 
-            // check the scan if we can detect the more than 1 leg
-            // if not return false;
-            response->complete = false;
             auto cart_detection = detect_cart(latest_scan_);
-            if (!cart_detection.detected) return;
+            if (!cart_detection.detected || !publish_cart_frame(cart_detection)) {
+                respond(*header, false);
+                return;
+            }
 
-            bool is_published = publish_cart_frame(cart_detection);
-            if (is_published) {
-                start_approach();
-                response->complete = true;
-            };
+            pending_request_ = header;
+            start_approach();
+        }
+
+        void respond(rmw_request_id_t &header, bool complete)
+        {
+            GoToLoading::Response response;
+            response.complete = complete;
+            service_->send_response(header, response);
+        }
+
+        void finish_approach(bool complete)
+        {
+            direct_robot(RobotDirection::Stop);
+            timer_->cancel();
+            respond(*pending_request_, complete);
+            pending_request_.reset();
         }
 
         void laserscan_callback(const LaserScan::SharedPtr msg)
@@ -118,6 +135,7 @@ class ApproachService : public rclcpp::Node
         void start_approach()
         {
             move_state_ = MoveState::Approaching;
+            deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             timer_ = create_wall_timer(
                 std::chrono::milliseconds(100),
                 [this]() { move_to_cart(); });
@@ -125,9 +143,9 @@ class ApproachService : public rclcpp::Node
 
         void move_to_cart()
         {
-            if (move_state_ == MoveState::Done) {
-                direct_robot(RobotDirection::Stop);
-                timer_->cancel();
+            if (std::chrono::steady_clock::now() > deadline_) {
+                RCLCPP_ERROR(get_logger(), "Approach timed out");
+                finish_approach(false);
                 return;
             }
 
@@ -145,9 +163,8 @@ class ApproachService : public rclcpp::Node
                 move_state_ = MoveState::MovingForward;
             }
             if (move_state_ == MoveState::MovingForward && x >= 0.30) {
-                move_state_ = MoveState::Done;
-                direct_robot(RobotDirection::Stop);
                 elevator_publisher_->publish(String());
+                finish_approach(true);
                 return;
             }
 
